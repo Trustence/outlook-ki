@@ -12,13 +12,18 @@ const DEFAULTS = {
   gruss: true,
 };
 
+// use: 'reply' öffnet den fertigen Text sofort als Antwort, 'replyAll' an alle, 'insert' setzt ihn in den Entwurf.
 const ACTIONS = {
   read: [
-    { label: 'Antwort entwerfen', prompt: 'Entwirf eine passende Antwort auf diese E-Mail.' },
+    { label: 'Antworten', prompt: 'Schreibe eine passende Antwort auf diese E-Mail.', use: 'reply', primary: true },
+    { label: 'Allen antworten', prompt: 'Schreibe eine passende Antwort an alle Beteiligten dieser E-Mail.', use: 'replyAll', when: hasSeveralRecipients },
+    { label: 'Zusagen', prompt: 'Schreibe eine kurze, freundliche Zusage auf diese E-Mail.', use: 'reply' },
+    { label: 'Absagen', prompt: 'Schreibe eine kurze, freundliche Absage auf diese E-Mail. Erfinde keinen Grund.', use: 'reply' },
     { label: 'Zusammenfassen', prompt: 'Fasse diese E-Mail in wenigen kurzen Punkten zusammen.' },
     { label: 'Aufgaben finden', prompt: 'Welche Aufgaben, Fragen und Fristen ergeben sich für mich aus dieser E-Mail?' },
   ],
   compose: [
+    { label: 'Antwort schreiben', prompt: 'Schreibe eine passende Antwort auf die E-Mail, die unten in meinem Entwurf zitiert ist. Gib nur meinen neuen Text aus, nicht das Zitat. Wenn ein Text markiert ist, sind das meine Stichworte für die Antwort.', use: 'insert', primary: true, when: isReplyDraft },
     { label: 'E-Mail schreiben', fill: 'Schreibe eine E-Mail an … wegen …' },
     { label: 'Verbessern', prompt: 'Verbessere Stil und Rechtschreibung meines Textes, ohne den Inhalt zu ändern. Wenn ein Text markiert ist, bearbeite nur diesen.' },
     { label: 'Kürzen', prompt: 'Kürze meinen Text auf das Wesentliche. Wenn ein Text markiert ist, bearbeite nur diesen.' },
@@ -43,6 +48,13 @@ const call = (target, method, ...args) =>
 
 const currentItem = () => Office.context?.mailbox?.item ?? null;
 const detectMode = (item) => (!item ? 'none' : typeof item.subject === 'string' ? 'read' : 'compose');
+function hasSeveralRecipients(item) {
+  return (item.to?.length ?? 0) + (item.cc?.length ?? 0) > 1;
+}
+// Neue E-Mails haben noch keine Konversation, Antworten schon.
+function isReplyDraft(item) {
+  return Boolean(item.conversationId);
+}
 const person = (p) => (p ? [p.displayName, p.emailAddress && `<${p.emailAddress}>`].filter(Boolean).join(' ') : '');
 
 async function readMail() {
@@ -86,6 +98,12 @@ async function insertIntoDraft(text) {
   await call(item.body, 'setSelectedDataAsync', isHtml ? toHtml(body) : body, { coercionType: type });
   if (subject && !(await call(item.subject, 'getAsync')).trim()) await call(item.subject, 'setAsync', subject);
 }
+
+const USES = {
+  reply: { run: (text) => currentItem().displayReplyForm(toHtml(splitSubject(text).body)), done: 'Antwortentwurf geöffnet. Bitte prüfen und selbst senden.' },
+  replyAll: { run: (text) => currentItem().displayReplyAllForm(toHtml(splitSubject(text).body)), done: 'Antwortentwurf an alle geöffnet. Bitte prüfen und selbst senden.' },
+  insert: { run: insertIntoDraft, done: 'Antwort eingefügt. Bitte prüfen und selbst senden.' },
+};
 
 async function copy(text) {
   try {
@@ -227,12 +245,22 @@ function showMessage(role, text, note) {
 }
 
 function showActions() {
+  const item = currentItem();
   $('actions').replaceChildren(
-    ...ACTIONS[mode].map((action) => {
+    ...ACTIONS[mode].filter((action) => !action.when || action.when(item)).map((action) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = action.label;
+      button.classList.toggle('primary', Boolean(action.primary));
       button.addEventListener('click', () => {
+        if (action.use) {
+          // Was schon im Textfeld steht, gilt als Vorgabe für die Antwort.
+          const hint = $('prompt').value.trim();
+          if (!$('include-mail').checked) {
+            return setStatus('Für eine Antwort muss die KI die E-Mail kennen. Setze dafür den Haken „E-Mail-Inhalt an OpenAI mitsenden“.', true);
+          }
+          return ask(hint ? `${action.prompt} Meine Vorgabe: ${hint}` : action.prompt, action.use, hint);
+        }
         if (action.prompt) return ask(action.prompt);
         $('prompt').value = action.fill;
         $('prompt').focus();
@@ -258,12 +286,22 @@ function onItemChanged() {
   setBusy(false);
 }
 
+async function applyAnswer(use, text) {
+  try {
+    await USES[use].run(text);
+    setStatus(USES[use].done);
+  } catch (error) {
+    console.error(error);
+    setStatus('Der Entwurf konnte nicht geöffnet werden. Nutze die Knöpfe unter dem Text.', true);
+  }
+}
+
 // --- Chat ---------------------------------------------------------------------
 
-async function ask(prompt) {
+async function ask(prompt, use, typed = prompt) {
   if (running) return;
   if (!settings.schluessel) {
-    $('prompt').value = prompt;
+    $('prompt').value = typed;
     showSettings(true);
     return setStatus('Bitte zuerst den OpenAI-Schlüssel eingeben.', true);
   }
@@ -291,16 +329,17 @@ async function ask(prompt) {
     const notes = [
       answer.abgeschnitten && 'Die Antwort wurde wegen ihrer Länge abgeschnitten.',
       email?.gekuerzt && 'Die E-Mail war sehr lang. Nur der Anfang wurde berücksichtigt.',
-      mode === 'compose' && '„Einfügen“ setzt den Text an die Cursorposition. Markiere vorher den alten Text, um ihn zu ersetzen.',
+      mode === 'compose' && !use && '„Einfügen“ setzt den Text an die Cursorposition. Markiere vorher den alten Text, um ihn zu ersetzen.',
     ].filter(Boolean);
     showMessage('assistant', answer.text, notes.join(' '));
     setStatus('');
+    if (use) await applyAnswer(use, answer.text);
   } catch (error) {
     if (request.signal.aborted) return;
     const known = error instanceof ChatError;
     if (!known) console.error(error);
     question.remove();
-    $('prompt').value = prompt;
+    $('prompt').value = typed;
     if (known && (error.code === 'schluessel' || error.code === 'modell')) showSettings(true);
     setStatus(known ? error.message : 'Die E-Mail konnte nicht gelesen werden. Bitte noch einmal versuchen.', true);
   } finally {
