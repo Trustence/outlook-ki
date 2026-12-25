@@ -1,0 +1,347 @@
+/* global Office */
+import { askOpenAI, ChatError } from './openai.js';
+
+const MAX_MAIL_CHARS = 40_000;
+const MAX_HISTORY = 20;
+
+const DEFAULTS = {
+  schluessel: '',
+  modell: 'gpt-6.1-terra',
+  stil: 'Freundlich, klar und professionell. Sie-Form, außer die bisherige Korrespondenz verwendet das Du.',
+  wissen: '',
+  gruss: true,
+};
+
+const ACTIONS = {
+  read: [
+    { label: 'Antwort entwerfen', prompt: 'Entwirf eine passende Antwort auf diese E-Mail.' },
+    { label: 'Zusammenfassen', prompt: 'Fasse diese E-Mail in wenigen kurzen Punkten zusammen.' },
+    { label: 'Aufgaben finden', prompt: 'Welche Aufgaben, Fragen und Fristen ergeben sich für mich aus dieser E-Mail?' },
+  ],
+  compose: [
+    { label: 'E-Mail schreiben', fill: 'Schreibe eine E-Mail an … wegen …' },
+    { label: 'Verbessern', prompt: 'Verbessere Stil und Rechtschreibung meines Textes, ohne den Inhalt zu ändern. Wenn ein Text markiert ist, bearbeite nur diesen.' },
+    { label: 'Kürzen', prompt: 'Kürze meinen Text auf das Wesentliche. Wenn ein Text markiert ist, bearbeite nur diesen.' },
+    { label: 'Auf Englisch', prompt: 'Übersetze meinen Text in natürliches Geschäftsenglisch. Wenn ein Text markiert ist, bearbeite nur diesen.' },
+  ],
+  none: [{ label: 'E-Mail schreiben', fill: 'Schreibe eine E-Mail an … wegen …' }],
+};
+
+const $ = (id) => document.getElementById(id);
+let settings = { ...DEFAULTS };
+let chat = [];
+let mode = 'none';
+let running = null;
+
+// --- Outlook-Zugriff ---------------------------------------------------------
+
+const call = (target, method, ...args) =>
+  new Promise((resolve, reject) => {
+    target[method](...args, (result) =>
+      result.status === Office.AsyncResultStatus.Succeeded ? resolve(result.value) : reject(result.error));
+  });
+
+const currentItem = () => Office.context?.mailbox?.item ?? null;
+const detectMode = (item) => (!item ? 'none' : typeof item.subject === 'string' ? 'read' : 'compose');
+const person = (p) => (p ? [p.displayName, p.emailAddress && `<${p.emailAddress}>`].filter(Boolean).join(' ') : '');
+
+async function readMail() {
+  const item = currentItem();
+  if (!item) return null;
+  const isRead = detectMode(item) === 'read';
+  const body = await call(item.body, 'getAsync', Office.CoercionType.Text);
+  const mail = {
+    modus: isRead ? 'read' : 'compose',
+    betreff: isRead ? item.subject : await call(item.subject, 'getAsync'),
+    von: isRead ? person(item.from) : '',
+    an: (isRead ? item.to : await call(item.to, 'getAsync')).map(person).join('; '),
+    markiert: '',
+    text: body.slice(0, MAX_MAIL_CHARS),
+    gekuerzt: body.length > MAX_MAIL_CHARS,
+  };
+  if (!isRead) {
+    // Ohne Markierung oder mit Cursor im Betreff melden manche Outlook-Versionen einen Fehler.
+    const selection = await call(item, 'getSelectedDataAsync', Office.CoercionType.Text).catch(() => null);
+    if (selection?.sourceProperty === 'body') mail.markiert = (selection.data ?? '').slice(0, MAX_MAIL_CHARS);
+  }
+  return mail;
+}
+
+function splitSubject(text) {
+  const match = /^\s*(?:Betreff|Subject):[ \t]*(.+?)[ \t]*(?:\r?\n)+/i.exec(text);
+  return match ? { subject: match[1], body: text.slice(match[0].length) } : { subject: '', body: text };
+}
+
+// KI-Text wird immer maskiert, damit nie fremdes HTML in eine E-Mail gelangt.
+function toHtml(text) {
+  const escaped = text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  return `<div>${escaped.replace(/\r?\n/g, '<br>')}</div>`;
+}
+
+async function insertIntoDraft(text) {
+  const item = currentItem();
+  const { subject, body } = splitSubject(text);
+  const type = await call(item.body, 'getTypeAsync');
+  const isHtml = type === Office.CoercionType.Html;
+  await call(item.body, 'setSelectedDataAsync', isHtml ? toHtml(body) : body, { coercionType: type });
+  if (subject && !(await call(item.subject, 'getAsync')).trim()) await call(item.subject, 'setAsync', subject);
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('Kopieren nicht möglich');
+  }
+}
+
+// --- Einstellungen: liegen nur im Speicher dieser Outlook-Variante ------------
+
+const storageKey = () => `${Office.context?.partitionKey ?? ''}ki-assistent`;
+
+function loadSettings() {
+  try {
+    settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(storageKey()) ?? '{}') };
+  } catch {
+    settings = { ...DEFAULTS };
+  }
+}
+
+function storeSettings() {
+  try {
+    localStorage.setItem(storageKey(), JSON.stringify(settings));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function showSettings(show) {
+  $('settings').hidden = !show;
+  document.body.classList.toggle('settings-open', show);
+  $('toggle-settings').textContent = show ? 'Schließen' : 'Einstellungen';
+  if (!show) return;
+  $('api-key').value = '';
+  $('key-hint').textContent = settings.schluessel
+    ? 'Ein Schlüssel ist gespeichert. Leer lassen, um ihn zu behalten.'
+    : 'Beginnt mit „sk-“. Er wird nur in dieser Outlook-Variante gespeichert.';
+  $('remove-key').hidden = !settings.schluessel;
+  $('model').value = settings.modell;
+  $('style').value = settings.stil;
+  $('knowledge').value = settings.wissen;
+  $('closing').checked = settings.gruss;
+}
+
+function saveSettings() {
+  const key = $('api-key').value.trim();
+  if (key && !/^sk-[\x21-\x7e]+$/.test(key)) {
+    return setStatus('Das sieht nicht nach einem OpenAI-Schlüssel aus. Er beginnt mit „sk-“.', true);
+  }
+  settings = {
+    schluessel: key || settings.schluessel,
+    modell: $('model').value,
+    stil: $('style').value.trim(),
+    wissen: $('knowledge').value.trim(),
+    gruss: $('closing').checked,
+  };
+  const stored = storeSettings();
+  showSettings(false);
+  setStatus(
+    stored ? 'Einstellungen gespeichert.' : 'Der Browser blockiert das Speichern. Die Einstellungen gelten nur, bis du den Bereich schließt.',
+    !stored,
+  );
+}
+
+// --- Oberfläche ---------------------------------------------------------------
+
+function setStatus(text, isError = false) {
+  $('status').textContent = text;
+  $('status').hidden = !text;
+  $('status').classList.toggle('error', isError);
+}
+
+function setBusy(busy) {
+  $('send').disabled = busy;
+  for (const button of $('actions').children) button.disabled = busy;
+}
+
+function toolButton(label, run, done) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.addEventListener('click', async () => {
+    try {
+      await run();
+      setStatus(done);
+    } catch (error) {
+      console.error(error);
+      setStatus(`„${label}“ hat nicht funktioniert. Nutze „Kopieren“ und füge den Text selbst ein.`, true);
+    }
+  });
+  return button;
+}
+
+function showMessage(role, text, note) {
+  const box = document.createElement('div');
+  box.className = `message ${role}`;
+  const content = document.createElement('div');
+  content.className = 'text';
+  content.textContent = text;
+  box.append(content);
+
+  if (role === 'assistant') {
+    const tools = document.createElement('div');
+    tools.className = 'tools';
+    const { subject, body } = splitSubject(text);
+    if (mode === 'compose') {
+      tools.append(toolButton('Einfügen', () => insertIntoDraft(text), 'Text eingefügt.'));
+    } else {
+      if (mode === 'read') {
+        const item = currentItem();
+        tools.append(
+          toolButton('Antworten', () => item.displayReplyForm(toHtml(body)), 'Antwortentwurf geöffnet.'),
+          toolButton('Allen antworten', () => item.displayReplyAllForm(toHtml(body)), 'Antwortentwurf an alle geöffnet.'),
+        );
+      }
+      const openNew = () => Office.context.mailbox.displayNewMessageForm({ subject, htmlBody: toHtml(body) });
+      if (Office.context?.mailbox) tools.append(toolButton('Neue E-Mail', openNew, 'Neuer Entwurf geöffnet.'));
+    }
+    tools.append(toolButton('Kopieren', () => copy(text), 'Text kopiert.'));
+    box.append(tools);
+  }
+  if (note) {
+    const p = document.createElement('p');
+    p.className = 'note';
+    p.textContent = note;
+    box.append(p);
+  }
+  $('messages').append(box);
+  box.scrollIntoView({ block: 'start' });
+  return box;
+}
+
+function showActions() {
+  $('actions').replaceChildren(
+    ...ACTIONS[mode].map((action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = action.label;
+      button.addEventListener('click', () => {
+        if (action.prompt) return ask(action.prompt);
+        $('prompt').value = action.fill;
+        $('prompt').focus();
+      });
+      return button;
+    }),
+  );
+}
+
+// Beim Wechsel der E-Mail beginnt der Chat neu, damit keine Inhalte zwischen Kontakten vermischt werden.
+function onItemChanged() {
+  running?.abort();
+  running = null;
+  chat = [];
+  $('messages').replaceChildren();
+  setStatus('');
+  const item = currentItem();
+  mode = detectMode(item);
+  $('mail-subject').textContent =
+    mode === 'none' ? 'Keine E-Mail ausgewählt' : mode === 'read' ? item.subject || '(ohne Betreff)' : 'Entwurf';
+  $('mail-sender').textContent = mode === 'read' ? person(item.from) : '';
+  showActions();
+  setBusy(false);
+}
+
+// --- Chat ---------------------------------------------------------------------
+
+async function ask(prompt) {
+  if (running) return;
+  if (!settings.schluessel) {
+    $('prompt').value = prompt;
+    showSettings(true);
+    return setStatus('Bitte zuerst den OpenAI-Schlüssel eingeben.', true);
+  }
+
+  const request = new AbortController();
+  running = request;
+  setBusy(true);
+  setStatus('Einen Moment, der Text wird erstellt …');
+  const question = showMessage('user', prompt);
+  $('prompt').value = '';
+
+  try {
+    const email = $('include-mail').checked ? await readMail() : null;
+    if (request.signal.aborted) return;
+    const answer = await askOpenAI({
+      settings,
+      nutzer: Office.context?.mailbox?.userProfile?.displayName ?? '',
+      email,
+      verlauf: [...chat, { role: 'user', text: prompt }].slice(-MAX_HISTORY),
+      signal: request.signal,
+    });
+    if (request.signal.aborted) return;
+
+    chat.push({ role: 'user', text: prompt }, { role: 'assistant', text: answer.text });
+    const notes = [
+      answer.abgeschnitten && 'Die Antwort wurde wegen ihrer Länge abgeschnitten.',
+      email?.gekuerzt && 'Die E-Mail war sehr lang. Nur der Anfang wurde berücksichtigt.',
+      mode === 'compose' && '„Einfügen“ setzt den Text an die Cursorposition. Markiere vorher den alten Text, um ihn zu ersetzen.',
+    ].filter(Boolean);
+    showMessage('assistant', answer.text, notes.join(' '));
+    setStatus('');
+  } catch (error) {
+    if (request.signal.aborted) return;
+    const known = error instanceof ChatError;
+    if (!known) console.error(error);
+    question.remove();
+    $('prompt').value = prompt;
+    if (known && (error.code === 'schluessel' || error.code === 'modell')) showSettings(true);
+    setStatus(known ? error.message : 'Die E-Mail konnte nicht gelesen werden. Bitte noch einmal versuchen.', true);
+  } finally {
+    if (running === request) {
+      running = null;
+      setBusy(false);
+    }
+  }
+}
+
+// --- Start --------------------------------------------------------------------
+
+Office.onReady(() => {
+  $('toggle-settings').addEventListener('click', () => {
+    setStatus('');
+    showSettings($('settings').hidden);
+  });
+  $('settings').addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveSettings();
+  });
+  $('remove-key').addEventListener('click', () => {
+    settings.schluessel = '';
+    const stored = storeSettings();
+    showSettings(true);
+    setStatus(stored ? 'Schlüssel aus dieser Outlook-Variante entfernt.' : 'Der Schlüssel konnte nicht aus dem Speicher entfernt werden.', !stored);
+  });
+  $('chat').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const prompt = $('prompt').value.trim();
+    if (prompt) ask(prompt);
+  });
+  $('prompt').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      $('chat').requestSubmit();
+    }
+  });
+
+  Office.context?.mailbox?.addHandlerAsync?.(Office.EventType.ItemChanged, onItemChanged);
+  loadSettings();
+  onItemChanged();
+  if (!settings.schluessel) showSettings(true);
+});

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KI-Assistent für Outlook einrichten</title>
+  <link rel="icon" href="icons/icon-64.png">
+  <style>
+    body { max-width: 620px; margin: 0 auto; padding: 48px 20px; font: 16px/1.55 "Segoe UI", system-ui, sans-serif; color: #242424; background: #fff; }
+    h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.25; }
+    ol { padding-left: 22px; }
+    li { margin: 14px 0; }
+    a { color: #0f5ea8; }
+    button { padding: 9px 16px; border: 0; border-radius: 4px; background: #0f5ea8; color: #fff; font: inherit; cursor: pointer; }
+    button:hover { background: #0b4880; }
+    button:focus-visible, a:focus-visible { outline: 2px solid #0f5ea8; outline-offset: 2px; }
+    #message { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <h1>KI-Assistent für Outlook einrichten</h1>
+  <p>Du lädst eine kleine Datei herunter und fügst sie einmal in Outlook hinzu. Danach erscheint der Assistent im Browser, im neuen und im klassischen Outlook.</p>
+  <ol>
+    <li>
+      <p>Lade die Manifest-Datei herunter.</p>
+      <button id="download" type="button">manifest.xml herunterladen</button>
+      <p id="message" role="status"></p>
+    </li>
+    <li>Öffne <a href="https://aka.ms/olksideload" target="_blank" rel="noopener">aka.ms/olksideload</a> und warte, bis das Add-in-Fenster erscheint.</li>
+    <li>Wähle „Meine Add-Ins“, dann unter „Benutzerdefinierte Add-Ins“ den Punkt „Aus Datei hinzufügen“ und die Datei <code>manifest.xml</code>.</li>
+    <li>Öffne in Outlook eine E-Mail, klicke auf „KI-Assistent“ und trage deinen OpenAI-Schlüssel ein.</li>
+  </ol>
+  <script type="module">
+    const message = document.getElementById('message');
+    document.getElementById('download').addEventListener('click', async () => {
+      try {
+        const response = await fetch('manifest.vorlage.xml', { cache: 'no-cache' });
+        if (!response.ok) throw new Error(`Status ${response.status}`);
+        const base = new URL('.', location.href).href.replace(/\/$/, '');
+        const xml = (await response.text()).replaceAll('__BASIS__', base).replaceAll('__URSPRUNG__', location.origin);
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }));
+        link.download = 'manifest.xml';
+        link.click();
+        message.textContent = location.protocol === 'https:'
+          ? 'Die Datei liegt jetzt in deinen Downloads.'
+          : 'Achtung: Outlook braucht eine https-Adresse. Öffne diese Seite über deine GitHub-Adresse.';
+      } catch (error) {
+        console.error(error);
+        message.textContent = 'Der Download hat nicht geklappt. Prüfe, ob alle Dateien hochgeladen sind.';
+      }
+    });
+  </script>
+</body>
+</html>

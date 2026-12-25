@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>KI-Assistent</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <link rel="stylesheet" href="taskpane.css">
+</head>
+<body>
+  <header>
+    <div class="context">
+      <strong id="mail-subject">Keine E-Mail ausgewählt</strong>
+      <span id="mail-sender"></span>
+    </div>
+    <button id="toggle-settings" type="button" class="quiet">Einstellungen</button>
+  </header>
+
+  <form id="settings" hidden>
+    <label for="api-key">OpenAI-Schlüssel</label>
+    <input id="api-key" type="password" autocomplete="off" spellcheck="false">
+    <p id="key-hint"></p>
+
+    <label for="model">Modell</label>
+    <select id="model">
+      <option value="gpt-6-luna">GPT-6 Luna (am günstigsten)</option>
+      <option value="gpt-6.1-terra">GPT-6.1 Terra (empfohlen)</option>
+      <option value="gpt-6.2-sol">GPT-6.2 Sol (gründlicher)</option>
+      <option value="gpt-6.3-astra">GPT-6.3 Astra (am teuersten)</option>
+    </select>
+
+    <label for="style">Schreibstil</label>
+    <textarea id="style" rows="3"></textarea>
+
+    <label for="knowledge">Firmenwissen (optional)</label>
+    <textarea id="knowledge" rows="4" placeholder="z. B. was eure Firma macht, Produktnamen, übliche Formulierungen"></textarea>
+    <p>Wird bei jeder Anfrage an OpenAI mitgesendet.</p>
+
+    <label class="check"><input id="closing" type="checkbox"> Grußformel und Namen ergänzen</label>
+    <p>Ausschalten, wenn Outlook deine Signatur automatisch einfügt.</p>
+
+    <div class="tools">
+      <button type="submit" class="primary">Speichern</button>
+      <button id="remove-key" type="button">Schlüssel entfernen</button>
+    </div>
+  </form>
+
+  <main id="messages" aria-live="polite"></main>
+
+  <p id="status" role="status" hidden></p>
+
+  <footer>
+    <div id="actions"></div>
+    <form id="chat">
+      <textarea id="prompt" rows="3" aria-label="Nachricht an den KI-Assistenten" placeholder="Was soll ich schreiben oder ändern?"></textarea>
+      <div class="send-row">
+        <label class="check"><input id="include-mail" type="checkbox" checked> E-Mail-Inhalt an OpenAI mitsenden</label>
+        <button id="send" type="submit" class="primary">Senden</button>
+      </div>
+    </form>
+  </footer>
+
+  <script type="module" src="taskpane.js"></script>
+</body>
+</html>
