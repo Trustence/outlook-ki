@@ -4,7 +4,7 @@
            xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
            xsi:type="MailApp">
   <Id>6f0b8c1e-3f5d-4a57-9d0c-2b7e41c8a935</Id>
-  <Version>1.0.0.0</Version>
+  <Version>1.1.0.0</Version>
   <ProviderName>Eigenes Add-in</ProviderName>
   <DefaultLocale>de-DE</DefaultLocale>
   <DisplayName DefaultValue="KI-Assistent"/>
@@ -120,12 +120,18 @@
 
     <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
       <Requirements>
-        <bt:Sets DefaultMinVersion="1.5">
+        <bt:Sets DefaultMinVersion="1.10">
           <bt:Set Name="Mailbox"/>
         </bt:Sets>
       </Requirements>
       <Hosts>
         <Host xsi:type="MailHost">
+          <!-- Browser und neues Outlook laden die HTML-Seite, das klassische Outlook nur die JavaScript-Datei. -->
+          <Runtimes>
+            <Runtime resid="suggestPage">
+              <Override type="javascript" resid="suggestScript"/>
+            </Runtime>
+          </Runtimes>
           <DesktopFormFactor>
             <ExtensionPoint xsi:type="MessageReadCommandSurface">
               <OfficeTab id="TabDefault">
@@ -173,6 +179,12 @@
                 </Group>
               </OfficeTab>
             </ExtensionPoint>
+            <ExtensionPoint xsi:type="LaunchEvent">
+              <LaunchEvents>
+                <LaunchEvent Type="OnNewMessageCompose" FunctionName="onNewMessageCompose"/>
+              </LaunchEvents>
+              <SourceLocation resid="suggestPage"/>
+            </ExtensionPoint>
           </DesktopFormFactor>
         </Host>
       </Hosts>
@@ -184,6 +196,8 @@
         </bt:Images>
         <bt:Urls>
           <bt:Url id="paneUrl" DefaultValue="__BASIS__/taskpane.html"/>
+          <bt:Url id="suggestPage" DefaultValue="__BASIS__/antwortvorschlag.html"/>
+          <bt:Url id="suggestScript" DefaultValue="__BASIS__/antwortvorschlag.js"/>
         </bt:Urls>
         <bt:ShortStrings>
           <bt:String id="groupLabel" DefaultValue="KI-Assistent"/>

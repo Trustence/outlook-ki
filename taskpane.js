@@ -300,6 +300,21 @@ function showActions() {
   );
 }
 
+// Ein Klick auf den Hinweis über dem Text (antwortvorschlag.js) öffnet diesen Bereich und soll sofort eine Antwort schreiben.
+// Outlook liefert die Startangabe auch beim erneuten Öffnen, deshalb gilt jede nur einmal. Sonst stünde der Text doppelt da.
+async function startFromSuggestion() {
+  const item = currentItem();
+  if (mode !== 'compose' || !item.getInitializationContextAsync) return;
+  const context = await call(item, 'getInitializationContextAsync').catch(() => '');
+  const id = /antwortStarten\W+(\d+)/.exec(typeof context === 'string' ? context : JSON.stringify(context))?.[1];
+  const usedKey = `${storageKey()}-gestartet`;
+  if (!id || localStorage.getItem(usedKey) === id) return;
+  localStorage.setItem(usedKey, id);
+  item.notificationMessages.removeAsync('antwortvorschlag', () => {});
+  const reply = ACTIONS.compose.find((action) => action.primary);
+  await ask(reply.prompt, reply.use, '');
+}
+
 // Beim Wechsel der E-Mail beginnt der Chat neu, damit keine Inhalte zwischen Kontakten vermischt werden.
 function onItemChanged() {
   running?.abort();
@@ -413,4 +428,5 @@ Office.onReady(() => {
   loadSettings();
   onItemChanged();
   if (!settings.schluessel) showSettings(true);
+  startFromSuggestion().catch((error) => console.error(error));
 });
