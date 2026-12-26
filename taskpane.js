@@ -85,10 +85,13 @@ function splitSubject(text) {
   return match ? { subject: match[1], body: text.slice(match[0].length) } : { subject: '', body: text };
 }
 
+// Schrift der Signatur. Ohne Angabe nimmt das klassische Outlook Aptos 12.
+const FONT = 'font-family:Arial,sans-serif;font-size:11pt';
+
 // KI-Text wird immer maskiert, damit nie fremdes HTML in eine E-Mail gelangt.
 function toHtml(text) {
   const escaped = text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  return `<div>${escaped.replace(/\r?\n/g, '<br>')}</div>`;
+  return `<div style="${FONT}">${escaped.replace(/\r?\n/g, '<br>')}</div>`;
 }
 
 // Steht der Cursor nicht im Text, verwirft das neue Outlook die Einfügung und meldet trotzdem Erfolg.
