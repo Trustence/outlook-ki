@@ -91,12 +91,34 @@ function toHtml(text) {
   return `<div>${escaped.replace(/\r?\n/g, '<br>')}</div>`;
 }
 
+// Steht der Cursor nicht im Text, verwirft das neue Outlook die Einfügung und meldet trotzdem Erfolg.
+// Deshalb wird nachgelesen, ob der Text angekommen ist, und sonst an den Anfang der E-Mail gesetzt.
+class InsertError extends Error {}
+const compact = (text) => text.replace(/\s+/g, '');
+
 async function insertIntoDraft(text) {
   const item = currentItem();
   const { subject, body } = splitSubject(text);
   const type = await call(item.body, 'getTypeAsync');
-  const isHtml = type === Office.CoercionType.Html;
-  await call(item.body, 'setSelectedDataAsync', isHtml ? toHtml(body) : body, { coercionType: type });
+  const content = type === Office.CoercionType.Html ? toHtml(body) : body;
+  const readBody = async () => compact(await call(item.body, 'getAsync', Office.CoercionType.Text));
+  const before = await readBody();
+  const arrived = async () => {
+    for (const pause of [0, 300, 700]) {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      const now = await readBody();
+      if (now !== before || now.includes(compact(body))) return true;
+    }
+    return false;
+  };
+
+  await call(item.body, 'setSelectedDataAsync', content, { coercionType: type });
+  if (!(await arrived())) {
+    await call(item.body, 'prependAsync', content, { coercionType: type });
+    if (!(await arrived())) {
+      throw new InsertError('Outlook hat den Text nicht übernommen. Klicke in den Text der E-Mail und dann hier noch einmal auf „Einfügen“.');
+    }
+  }
   if (subject && !(await call(item.subject, 'getAsync')).trim()) await call(item.subject, 'setAsync', subject);
 }
 
@@ -204,7 +226,7 @@ function toolButton(label, run, done) {
       setStatus(done);
     } catch (error) {
       console.error(error);
-      setStatus(`„${label}“ hat nicht funktioniert. Nutze „Kopieren“ und füge den Text selbst ein.`, true);
+      setStatus(error instanceof InsertError ? error.message : `„${label}“ hat nicht funktioniert. Nutze „Kopieren“ und füge den Text selbst ein.`, true);
     }
   });
   return button;
@@ -297,7 +319,7 @@ async function applyAnswer(use, text) {
     setStatus(USES[use].done());
   } catch (error) {
     console.error(error);
-    setStatus('Der Entwurf konnte nicht geöffnet werden. Nutze die Knöpfe unter dem Text.', true);
+    setStatus(error instanceof InsertError ? error.message : 'Der Entwurf konnte nicht geöffnet werden. Nutze die Knöpfe unter dem Text.', true);
   }
 }
 
@@ -334,7 +356,7 @@ async function ask(prompt, use, typed = prompt) {
     const notes = [
       answer.abgeschnitten && 'Die Antwort wurde wegen ihrer Länge abgeschnitten.',
       email?.gekuerzt && 'Die E-Mail war sehr lang. Nur der Anfang wurde berücksichtigt.',
-      mode === 'compose' && !use && '„Einfügen“ setzt den Text an die Cursorposition. Markiere vorher den alten Text, um ihn zu ersetzen.',
+      mode === 'compose' && !use && '„Einfügen“ setzt den Text an die Cursorposition, sonst an den Anfang der E-Mail. Markiere vorher den alten Text, um ihn zu ersetzen.',
     ].filter(Boolean);
     showMessage('assistant', answer.text, notes.join(' '));
     setStatus('');
