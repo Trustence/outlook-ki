@@ -70,6 +70,7 @@ async function readMail() {
     markiert: '',
     text: body.slice(0, MAX_MAIL_CHARS),
     gekuerzt: body.length > MAX_MAIL_CHARS,
+    anhaenge: isRead && (item.attachments ?? []).some((a) => !a.isInline),
   };
   if (!isRead) {
     // Ohne Markierung oder mit Cursor im Betreff melden manche Outlook-Versionen einen Fehler.
@@ -99,10 +100,14 @@ async function insertIntoDraft(text) {
   if (subject && !(await call(item.subject, 'getAsync')).trim()) await call(item.subject, 'setAsync', subject);
 }
 
+// Outlook im Browser öffnet Antworten in einem neuen Fenster. Blockiert der Browser es, erfährt das Add-in davon nichts.
+const POPUP_HINT = 'Siehst du kein neues Fenster? Dann hat der Browser es blockiert: Klicke unter dem Text auf den passenden Antworten-Knopf oder erlaube Pop-ups für Outlook.';
+const opened = (text) => (Office.context?.mailbox?.diagnostics?.hostName === 'OutlookWebApp' ? `${text} ${POPUP_HINT}` : text);
+
 const USES = {
-  reply: { run: (text) => currentItem().displayReplyForm(toHtml(splitSubject(text).body)), done: 'Antwortentwurf geöffnet. Bitte prüfen und selbst senden.' },
-  replyAll: { run: (text) => currentItem().displayReplyAllForm(toHtml(splitSubject(text).body)), done: 'Antwortentwurf an alle geöffnet. Bitte prüfen und selbst senden.' },
-  insert: { run: insertIntoDraft, done: 'Antwort eingefügt. Bitte prüfen und selbst senden.' },
+  reply: { run: (text) => currentItem().displayReplyForm(toHtml(splitSubject(text).body)), done: () => opened('Antwort fertig. Bitte prüfen und selbst senden.') },
+  replyAll: { run: (text) => currentItem().displayReplyAllForm(toHtml(splitSubject(text).body)), done: () => opened('Antwort an alle fertig. Bitte prüfen und selbst senden.') },
+  insert: { run: insertIntoDraft, done: () => 'Antwort eingefügt. Bitte prüfen und selbst senden.' },
 };
 
 async function copy(text) {
@@ -223,8 +228,8 @@ function showMessage(role, text, note) {
       if (mode === 'read') {
         const item = currentItem();
         tools.append(
-          toolButton('Antworten', () => item.displayReplyForm(toHtml(body)), 'Antwortentwurf geöffnet.'),
-          toolButton('Allen antworten', () => item.displayReplyAllForm(toHtml(body)), 'Antwortentwurf an alle geöffnet.'),
+          toolButton('Antworten', () => item.displayReplyForm(toHtml(body)), 'Antwort wird geöffnet.'),
+          toolButton('Allen antworten', () => item.displayReplyAllForm(toHtml(body)), 'Antwort an alle wird geöffnet.'),
         );
       }
       const openNew = () => Office.context.mailbox.displayNewMessageForm({ subject, htmlBody: toHtml(body) });
@@ -289,7 +294,7 @@ function onItemChanged() {
 async function applyAnswer(use, text) {
   try {
     await USES[use].run(text);
-    setStatus(USES[use].done);
+    setStatus(USES[use].done());
   } catch (error) {
     console.error(error);
     setStatus('Der Entwurf konnte nicht geöffnet werden. Nutze die Knöpfe unter dem Text.', true);
